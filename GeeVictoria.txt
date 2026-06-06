@@ -1,0 +1,995 @@
+////////////////////////////////////////////////////
+/////////////////// SECTION 1 //////////////////////
+
+// Define color schemes for UI elements
+var colours = {
+  transparent: '#11ffee00',
+  gray: '#F8F9FA',
+  cbc_light: '#e8eab7',
+  text: '#3e3e3e'};
+// Visualisation paramters for image
+var FC = {bands: ["B8", "B4", "B3"], min: 300, max: 2000};
+var agri = {bands: ['B11', 'B8', 'B2'], min: 400, max: 5000, }
+
+
+var box_style = {fontSize: '14px', minWidth: '150px', margin: '5px 5px 5px 20px', color: colours.text}
+var box_style2 = {fontSize: '14px', minWidth: '113px', margin: '5px 5px 5px 20px', color: colours.text}
+
+var places = {
+  "Jean Laffite National Park": JeanLaffite,
+  "Lake Martin": LakeMartin,
+  "Lake Salvador": LakeSalvador,
+  "Lake Cataouatche": LakeCataouatche,
+  "Lake Boeuf": LakeBoeuf,
+  "Mandalay National Wildlife Refuge": Mandalay,
+  "Gibson site": Gibson_site,
+  "Vermilion": Vermilion,
+  "MiamiCorp": MiamiCorp,
+  "GumCove": GumCove
+};
+
+var placesZoom = {
+  "Jean Laffite National Park": 14,
+  "Lake Martin": 14,
+  "Lake Salvador": 14,
+  "Lake Cataouatche": 14,
+  "Lake Boeuf": 14,
+  "Mandalay National Wildlife Refuge": 14,
+  "Gibson site": 14,
+  "Vermilion": 14,
+  "MiamiCorp": 17,
+  "GumCove": 17
+
+};
+
+// Logo 1
+// Initialize and style the logo for the application
+var logo = ee.Image('projects/ee-davidkinsler123/assets/CBC_logo_full').visualize({
+  bands: ['b1', 'b2', 'b3'],
+  min: 0,
+  max: 255
+});
+var thumb = ui.Thumbnail({
+  image: logo,
+  params: { dimensions: '642x291', format: 'png' },
+  style: { height: '100px', width: '190px', padding: '0' }
+});
+// var logoPanel = ui.Panel(thumb, 'flow', { width: '350px', padding: '0px 0px 0px 0px' });
+
+// Logo 2
+var logo2 = ee.Image('projects/ee-davidkinsler123/assets/Rhodes_full').visualize({
+  bands: ['b1', 'b2', 'b3'],
+  min: 0,
+  max: 255
+});
+var thumb2 = ui.Thumbnail({
+  image: logo2,
+  params: { dimensions: '642x291', format: 'png' },
+  style: { height: '118px', width: '190px', padding: '0' }
+});
+// var logoPanel2 = ui.Panel(thumb2, 'flow', { width: '350px', padding: '0px 0px 0px 0px' });
+
+
+
+////////////////////////// LOGO END /////////////////////////////////////////
+
+
+/////////////////////////////////////////////////////////////////
+///////////////////////// SECTION 2 /////////////////////////////
+
+/////////////////////// Sentinel-2 ///////////////////////
+
+// This function gets the image collection for the selected dam
+var getCollectionForList = function(dam) {
+        var dam_name = theDam.getValue()
+        return ee.ImageCollection('COPERNICUS/S2_HARMONIZED')
+        .filterBounds(dam)
+}
+
+// Function to retrieve image collection for chart generation with cloud coverage filtering
+var getCollectionForChart = function(dam) {
+        var dam_name = theDam.getValue()
+        return ee.ImageCollection('COPERNICUS/S2_HARMONIZED')
+        .filterBounds(dam)
+        .filter(ee.Filter.lt('CLOUD_COVERAGE_ASSESSMENT', 10));
+}
+
+// This function gets the list of image dates for the dam, and displays them in order of most recent
+var getDates = function() {
+        var dam_name = theDam.getValue()
+        var dam = places[dam_name]
+        var collection_for_date = getCollectionForList(dam)
+        var range = collection_for_date.reduceColumns(ee.Reducer.minMax(), ["system:time_start"])
+        var last_date = ee.Date(range.get('max'))
+        var computedIds = collection_for_date
+            .limit(1000000)
+            .reduceColumns(ee.Reducer.toList(), ['system:index'])
+            .get('list');
+
+        // Function to format date strings
+        var formatDate = function(string){
+              var year = ee.String(string).slice(0,4)
+              var month = (ee.String(string).slice(4,6))
+              var dash = '-'
+              var day = ee.Number(ee.String(string).slice(6,8))
+              return year.cat(dash).cat(month).cat(dash).cat(day)
+              // return ee.String(day).cat(dash).cat(month).cat(dash).cat(year) // to swop date around, but will need to flip it again for filtering
+        }
+        var computedIds2 = ee.List(computedIds).map(formatDate).reverse()
+        var most_recent = computedIds2.get(0)
+        var end_date = ui.Textbox({value:'01-05-2021', style:box_style});
+        var dates = computedIds2.evaluate(function(ids) {
+          imageSelector.items().reset(ids),
+          imageSelector.setValue(imageSelector.items().get(0))
+        });
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+var theDam = ui.Select({
+              items: Object.keys(places),
+              placeholder: 'Select a lake...',
+              // value: 'Bisteneau',
+              onChange: function(key) {
+                  mapPanel.clear().setOptions('TERRAIN')
+                  mapPanel.centerObject(places[key], placesZoom[key])
+                  //mapPanel.add(logoPanel2).add(logoPanel)
+                  //mapPanel.add(ui.Map.Layer(places[key], {color:'blue'}, 'Dam Boundary', 0))
+                  getDates();  // This will populate imageSelector
+                  getDates2();
+                  var dates = getDates()
+                  var dam = places[key]
+                  var dam_name = places
+                  
+                    if (ee.Algorithms.IsEqual(dam, 'Bronkhorstspruit').getInfo()) {
+                          var dam = bronk_point
+                        } else {
+                        var dam = places[key]
+                      }
+                  
+                  return dam
+              }, 
+              style: box_style2});
+
+/////////////////////// Sentinel-1 ///////////////////////
+
+//////////////////////////////////////////////////////////////////////////////////////////
+// This function gets the image collection for the selected dam
+var getCollectionForList2 = function(dam) {
+
+        return ee.ImageCollection('COPERNICUS/S1_GRD')
+              .filter(ee.Filter.eq('instrumentMode', 'IW'))
+              .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+              .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+              .filterBounds(dam)
+}
+
+var getCollectionForChart2 = getCollectionForList2
+
+// This function gets the list of image dates for the dam, and displays them in order of most recent
+var getDates2 = function() {
+        var dam_name = theDam.getValue()
+
+        if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
+            var dam = bronk_point
+          } else {
+          var dam = places[dam_name]
+          }
+
+        var collection_for_date = getCollectionForList2(dam)
+        var range = collection_for_date.reduceColumns(ee.Reducer.minMax(), ["system:time_start"])
+        var last_date = ee.Date(range.get('max'))
+        var computedIds = collection_for_date
+            .limit(1000000)
+            .reduceColumns(ee.Reducer.toList(), ['system:index'])
+            .get('list');
+        var formatDate = function(string){
+              var year = ee.String(string).slice(17,21)
+              var month = (ee.String(string).slice(21,23))
+              var dash = '-'
+              var day = ee.Number(ee.String(string).slice(23,25))
+              // return ee.String(year+'-'+month+'-'+day)
+              return year.cat(dash).cat(month).cat(dash).cat(day)
+        }
+        var computedIds2 = ee.List(computedIds).map(formatDate).reverse()
+        var most_recent = computedIds2.get(0)
+        var end_date = ui.Textbox({value:'01-05-2025', style:box_style});
+        var dates = computedIds2.evaluate(function(ids) {
+          imageSelector2.items().reset(ids),
+          imageSelector2.setValue(imageSelector2.items().get(0))
+        });
+}
+
+/* The imageSelector section. */
+var imageSelector2 = ui.Select({
+                placeholder: 'Loading...',
+                //items: getDates2(),
+                onChange: function() {
+                  imageSelector2.getValue()
+                  var dam_name = theDam.getValue()
+                  var date = imageSelector2.getValue()
+                  var dam = places[dam_name]
+
+                    if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
+                          var dam = bronk_point
+                        } else {
+                        var dam = places[dam_name]
+                      }
+
+
+                      // var dam_name = theDam.getValue()
+    var date = imageSelector2.getValue()
+    // var dam = places[dam_name]
+    var image = ee.ImageCollection('COPERNICUS/S1_GRD')
+              .filterDate(date, '2121-12-23')
+              .filter(ee.Filter.eq('instrumentMode', 'IW'))
+              .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+              // .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+              .filterBounds(dam)
+              .first()
+
+              mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 0))
+
+    },
+    style: {fontSize: '14px', minWidth: '113px', margin: '5px 5px 5px 30px', color: colours.text}
+  })
+;
+
+/* The imageSelector section. */
+var imageSelector = ui.Select({
+                placeholder: ' Loading... ',
+                //value: getDates(),
+                onChange: function() {
+                  imageSelector.getValue()
+                  var dam_name = theDam.getValue()
+                  var date = imageSelector.getValue()
+                  var dam = places[dam_name]
+                  var image = ee.ImageCollection('COPERNICUS/S2_HARMONIZED')
+                            .filterDate(date, '2121-12-23')
+                            .filterBounds(dam)
+                            .first()
+                  mapPanel.add(ui.Map.Layer(image, agri, 'Optical ' + date))
+                  var date = imageSelector.getValue()
+    },
+    style: box_style2
+  })
+;
+
+////////////////////////////////////////////////////////////////////////////////////////////
+
+// Logo panel for map display
+// var logoPanel = ui.Panel({
+//   style: {
+//     position: 'bottom-left',
+//     padding: '0'
+//   }
+// }).add(thumb)
+
+// var logoPanel2 = ui.Panel({
+//   style: {
+//     position: 'bottom-right',
+//     padding: '0'
+//   }
+// }).add(thumb2)
+
+var coverPanel = ui.Panel({
+  style: {}
+})
+
+// var analyseButton = ui.Button({
+//   label: 'Get Cover Estimate',
+//   style: {margin: '10px 10px 10px 20px', fontSize:'16px'},
+//   onClick: function(){
+//     mapPanel.clear()
+//     // mapPanel.add(logoPanel2).add(logoPanel)
+//     var dam_name = theDam.getValue()
+//     var date = imageSelector.getValue()
+//     var dam = places[dam_name]
+
+//     var image = ee.ImageCollection('COPERNICUS/S2_HARMONIZED')
+//               .filterDate(date, '2121-12-23')
+//               .filterBounds(dam)
+//               // .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 10))
+//               .first()
+//               // .clip(dam)
+//     var ndwi = image.normalizedDifference(['B3', 'B8'])
+//     var hyacinth = ndwi.lt(-0.26).clip(dam)
+    
+//     mapPanel.add(ui.Map.Layer(image, agri, 'Optical ' + date))
+    
+//     mapPanel.add(ui.Map.Layer(hyacinth, {palette:['darkblue', 'green']}, 'Optical estimate ' + date))
+    
+//     // get area value of selected dam
+//     // var pixelNumber = (image.reduceRegion(ee.Reducer.count(), dam, 10).get('B4'))
+//     var pixelNumber = (image.reduceRegion({
+//   reducer: ee.Reducer.count(), 
+//   geometry: dam, 
+//   scale: 10, 
+//   maxPixels: 1e13
+// }).get('B4'))
+//     var area_ha = (ee.Number(pixelNumber)).divide(100)
+
+//     // var cover = (hyacinth.selfMask().reduceRegion(ee.Reducer.count(), dam, 10).get('nd'))
+//     var cover = (hyacinth.selfMask().reduceRegion({
+//   reducer: ee.Reducer.count(), 
+//   geometry: dam, 
+//   scale: 10, 
+//   maxPixels: 1e13
+// }).get('VV'))
+
+//     var cover2 = (cover.getInfo() / 100)
+//     var percentage = (ee.Number(cover2).divide(ee.Number(area_ha.multiply(100))))
+//     var percentage2 = ee.Number(percentage.getInfo())
+//     var percentage3 = percentage2.multiply(1000000).round().divide(100)
+
+//     coverPanel.clear()
+    
+//     coverPanel.add(ui.Label({
+//     value: 'Macrophyte cover: ' + percentage3.getInfo() + '% ('+cover2+' ha)',
+//     style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}}))
+    
+//     mapPanel.add(coverPanel)
+//   }
+// })
+
+var analyseButton = ui.Button({
+  label: 'Get Cover Estimate',
+  style: {margin: '10px 10px 10px 25.5px', fontSize:'16px'},
+  onClick: function(){
+    mapPanel.clear()
+    // mapPanel.add(logoPanel2).add(logoPanel)
+    var dam_name = theDam.getValue()
+    var date = imageSelector2.getValue()
+    var dam = places[dam_name]
+    if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
+        var dam = bronk_point
+    }
+    var image = ee.ImageCollection('COPERNICUS/S1_GRD')
+          .filterDate(date, '2121-12-23')
+          .filter(ee.Filter.eq('instrumentMode', 'IW'))
+          .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+          .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+          .filterBounds(dam)
+          .first()
+    
+    // Add a try-catch block to handle the case where no image is found
+    try {
+      // Check if image exists before proceeding
+      if (image) {
+        var dam = places[dam_name]
+        mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 1))
+
+        var hyacinth = image.select(['VV']).gt(-14).subtract(0.02).clip(dam)
+        mapPanel.add(ui.Map.Layer(hyacinth, {palette:['blue', 'green'], opacity: 0.4}, 'Radar Estimate ' + date))
+        
+        // Updated reduceRegion with maxPixels parameter
+        var pixelNumber = image.reduceRegion({
+          reducer: ee.Reducer.count(), 
+          geometry: dam, 
+          scale: 10, 
+          maxPixels: 1e13
+        }).get('VV')
+        
+        // Check if pixelNumber exists before using it
+        if (pixelNumber !== null && pixelNumber !== undefined) {
+          var area_ha = ee.Number(pixelNumber).divide(100)
+          
+          // Get cover with maxPixels parameter
+          var coverDict = hyacinth.selfMask().reduceRegion({
+            reducer: ee.Reducer.count(), 
+            geometry: dam, 
+            scale: 10, 
+            maxPixels: 1e13
+          })
+          
+          // Check if 'VV' exists in the dictionary
+          if (coverDict.contains('VV')) {
+            var cover = coverDict.get('VV')
+            var cover2 = (cover.getInfo() / 100)
+            var percentage = ee.Number(cover2).divide(ee.Number(area_ha.multiply(100)))
+            var percentage2 = ee.Number(percentage.getInfo())
+            var percentage3 = percentage2.multiply(1000000).round().divide(100)
+
+            coverPanel.clear()
+            
+            coverPanel.add(ui.Label({
+              value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
+              style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}
+            }))
+          } else {
+            // Handle case where 'VV' key doesn't exist
+            coverPanel.clear()
+            coverPanel.add(ui.Label({
+              value: 'No VV data available for calculation',
+              style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+            }))
+          }
+        } else {
+          // Handle case where pixelNumber is null
+          coverPanel.clear()
+          coverPanel.add(ui.Label({
+            value: 'Unable to calculate area',
+            style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+          }))
+        }
+      } else {
+        // Handle case where no image was found
+        coverPanel.clear()
+        coverPanel.add(ui.Label({
+          value: 'No radar data available for the selected date',
+          style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+        }))
+      }
+    } catch (error) {
+      // Handle any other errors
+      coverPanel.clear()
+      coverPanel.add(ui.Label({
+        value: 'Error processing radar data',
+        style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+      }))
+    }
+    
+    mapPanel.add(coverPanel)
+  }
+})
+
+/// Get cover data for Sentinel-1
+// var analyseButton2 = ui.Button({
+//   label: 'Get Cover Estimate',
+//   style: {margin: '10px 10px 10px 25.5px', fontSize:'16px'},
+//   onClick: function(){
+//     mapPanel.clear()
+//     mapPanel.add(logoPanel2).add(logoPanel)
+//     var dam_name = theDam.getValue()
+//     var date = imageSelector2.getValue()
+//     var dam = places[dam_name]
+//     if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
+//         var dam = bronk_point
+//     }
+//         var image = ee.ImageCollection('COPERNICUS/S1_GRD')
+//               .filterDate(date, '2121-12-23')
+//               .filter(ee.Filter.eq('instrumentMode', 'IW'))
+//               .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+//               .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+//               .filterBounds(dam)
+//               .first()
+              
+//     var dam = places[dam_name]
+//               // mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -15, max: 0}, 'SAR Image ' + date))
+//     mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 1))
+
+//     var hyacinth = image.select(['VV']).gt(-14).subtract(0.02).clip(dam)
+//     mapPanel.add(ui.Map.Layer(hyacinth, {palette:['blue', 'green'], opacity: 0.4}, 'Radar Estimate ' + date))
+    
+//     // get area value of selected dam
+//     var pixelNumber = (image.reduceRegion(ee.Reducer.count(), dam, 10).get('VV'))
+//     var area_ha = (ee.Number(pixelNumber)).divide(100)
+
+//     // var cover = (hyacinth.selfMask().reduceRegion(ee.Reducer.count(), dam, 10).get('VV'))
+//     var cover = (hyacinth.selfMask().reduceRegion({
+//   reducer: ee.Reducer.count(), 
+//   geometry: dam, 
+//   scale: 10, 
+//   maxPixels: 1e13
+// }).get('VV'))
+    
+//     var cover2 = (cover.getInfo() / 100)
+//     var percentage = (ee.Number(cover2).divide(ee.Number(area_ha.multiply(100))))
+//     var percentage2 = ee.Number(percentage.getInfo())
+//     var percentage3 = percentage2.multiply(1000000).round().divide(100)
+
+//     coverPanel.clear()
+    
+//     coverPanel.add(ui.Label({
+//     value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
+//     style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}}))
+    
+//     // mapPanel.clear()
+//     mapPanel.add(coverPanel)
+//               var date = imageSelector.getValue()
+
+//   }
+// })
+
+var analyseButton2 = ui.Button({
+  label: 'Get Cover Estimate',
+  style: {margin: '10px 10px 10px 25.5px', fontSize:'16px'},
+  onClick: function(){
+    mapPanel.clear()
+    // mapPanel.add(logoPanel2).add(logoPanel)
+    var dam_name = theDam.getValue()
+    var date = imageSelector2.getValue()
+    var dam = places[dam_name]
+    if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
+        var dam = bronk_point
+    }
+    var image = ee.ImageCollection('COPERNICUS/S1_GRD')
+          .filterDate(date, '2121-12-23')
+          .filter(ee.Filter.eq('instrumentMode', 'IW'))
+          .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+          .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+          .filterBounds(dam)
+          .first()
+    
+    // Add a try-catch block to handle the case where no image is found
+    try {
+      // Check if image exists before proceeding
+      if (image) {
+        var dam = places[dam_name]
+        mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 1))
+
+        var hyacinth = image.select(['VV']).gt(-14).subtract(0.02).clip(dam)
+        mapPanel.add(ui.Map.Layer(hyacinth, {palette:['blue', 'green'], opacity: 0.4}, 'Radar Estimate ' + date))
+        
+        // Updated reduceRegion with maxPixels parameter
+        var pixelNumber = image.reduceRegion({
+          reducer: ee.Reducer.count(), 
+          geometry: dam, 
+          scale: 10, 
+          maxPixels: 1e13
+        }).get('VV')
+        
+        // Check if pixelNumber exists before using it
+        if (pixelNumber !== null && pixelNumber !== undefined) {
+          var area_ha = ee.Number(pixelNumber).divide(100)
+          
+          // Get cover with maxPixels parameter
+          var coverDict = hyacinth.selfMask().reduceRegion({
+            reducer: ee.Reducer.count(), 
+            geometry: dam, 
+            scale: 10, 
+            maxPixels: 1e13
+          })
+          
+          // Check if 'VV' exists in the dictionary
+          if (coverDict.contains('VV')) {
+            var cover = coverDict.get('VV')
+            var cover2 = (cover.getInfo() / 100)
+            var percentage = ee.Number(cover2).divide(ee.Number(area_ha.multiply(100)))
+            var percentage2 = ee.Number(percentage.getInfo())
+            var percentage3 = percentage2.multiply(1000000).round().divide(100)
+
+            coverPanel.clear()
+            
+            coverPanel.add(ui.Label({
+              value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
+              style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}
+            }))
+          } else {
+            // Handle case where 'VV' key doesn't exist
+            coverPanel.clear()
+            coverPanel.add(ui.Label({
+              value: 'No VV data available for calculation',
+              style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+            }))
+          }
+        } else {
+          // Handle case where pixelNumber is null
+          coverPanel.clear()
+          coverPanel.add(ui.Label({
+            value: 'Unable to calculate area',
+            style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+          }))
+        }
+      } else {
+        // Handle case where no image was found
+        coverPanel.clear()
+        coverPanel.add(ui.Label({
+          value: 'No radar data available for the selected date',
+          style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+        }))
+      }
+    } catch (error) {
+      // Handle any other errors
+      coverPanel.clear()
+      coverPanel.add(ui.Label({
+        value: 'Error processing radar data',
+        style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
+      }))
+    }
+    
+    mapPanel.add(coverPanel)
+  }
+})
+
+// Get the current date (today)
+var end_date_value = ee.Date(Date.now()).format('YYYY-MM-dd')
+// Make the start date two years ago from today
+var start_date_value = ee.Date(end_date_value).advance(-4, 'year').format('YYYY-MM-dd')
+
+var start_label = ui.Label('Start Date: ', {fontSize: '14px', margin: '10px 0px 5px 10px'}); 
+var end_label = ui.Label('End Date: ', {fontSize: '14px', margin: '10px 0px 5px 30px'});
+
+var start_date_box = ui.Textbox({value: start_date_value.getInfo(), style: {width: '120px', fontSize: '16px', margin: '0px 0px 5px 10px'}});
+var end_date_box = ui.Textbox({value: ee.String(end_date_value).getInfo(), style: {width: '120px', fontSize: '16px', margin: '0px 0px 5px 30px'}});
+
+var start_date_panel = ui.Panel({style: {backgroundColor: colours.transparent, padding: '0px 0px 0px 15px'}});
+var end_date_panel = ui.Panel({style: {backgroundColor: colours.transparent}});
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////
+
+var chartPanel = ui.Panel();
+
+var getChartButton = ui.Button({
+  label: 'Get Optical Time Series',
+  style: {margin: '10px 0px 20px 20px'},
+  onClick: function() {
+    var dam_name = theDam.getValue()
+    var dam = places[dam_name]
+    // Start date
+    var date_start = ee.Date(start_date_box.getValue())
+    // End date
+    var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
+    // Image collection
+    var collection = getCollectionForChart(dam)
+                 .filterDate(date_start, date_end)
+                 .filter(ee.Filter.calendarRange(4, 10, 'month')); // April to October
+
+    
+    ///////////// REMOVE IMAGES WITH CLOUDS OVER ROI //////////////
+    // Function to merge collections
+    function mergeCollections(roi, start, end){
+        // Import and filter s2cloudless.
+        var s2_cloud = (ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+            .filterBounds(roi)
+            .filterDate(start, end))
+        // Join the filtered s2cloudless collection to the SR collection by the 'system:index' property.
+        return ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
+            'primary': collection,
+            'secondary': s2_cloud,
+            'condition': ee.Filter.equals({
+                'leftField': 'system:index',
+                'rightField': 'system:index'})
+        }))
+    }
+    // Merge collections
+    var mergedCollections = mergeCollections(dam, date_start, date_end)
+    
+    // Function to calculate cloud probability over dam only
+    function filterCollection(image){
+      var cloud = image.get('s2cloudless')
+      var clip = ee.Image(cloud).clip(dam)
+      // var cloudProb = clip.select(['probability'])
+      //                           .reduceRegion(ee.Reducer.mean(), dam, 10)
+      //                           .get('probability')
+      var cloudProb = clip.select(['probability'])
+                    .reduceRegion({
+                      reducer: ee.Reducer.mean(), 
+                      geometry: dam, 
+                      scale: 10, 
+                      maxPixels: 1e13
+                    })
+                    .get('probability')
+      return image.set('mean_cloud_prob', cloudProb)
+    }
+    
+    // Filter collection according to cloud probability
+    var collection = mergedCollections.map(filterCollection)
+                             .filterMetadata('mean_cloud_prob', 'less_than', 10)
+                             .filter(ee.Filter.neq('system:index', '20221202T075301_20221202T080533_T36MYD'))
+
+    var image = collection.first().clip(dam)
+    // var pixelNumber = (image.reduceRegion(ee.Reducer.count(), dam, 10).get('B4'))
+    var pixelNumber = (image.reduceRegion({
+  reducer: ee.Reducer.count(), 
+  geometry: dam, 
+  scale: 10, 
+  maxPixels: 1e13
+}).get('B4'))
+    var area_ha = (ee.Number(pixelNumber)).divide(100)
+
+    function classifyWaterHyacinth(image){
+      return image.clip(dam)
+          .normalizedDifference(['B3', 'B8']) // this is my own index
+          .lt(-0.26)
+          .selfMask()
+          .divide(area_ha)
+          .copyProperties(image, ['system:time_start'])
+    }
+    var coverMappedWaterHyacinth = collection.map(classifyWaterHyacinth);
+    
+    chartPanel.clear()
+    var plotChartWaterHyacinth = ui.Chart.image.seriesByRegion(coverMappedWaterHyacinth, dam, ee.Reducer.sum(), 'nd', 10)
+                .setSeriesNames(['Macrophyte'])
+                .setChartType('LineChart').setOptions({
+                  title: dam_name + ' Cover Time Series',
+                  hAxis: {title: 'Date'},
+                  vAxis: {title: 'Cover (%)'},
+                  colours: ['green']
+});
+
+var charty = chartPanel.add(plotChartWaterHyacinth)
+controlPanel.add(charty)
+  }
+});
+
+
+
+var getNDVIChartButton = ui.Button({
+  label: 'Get NDVI Time Series',
+  style: {margin: '10px 0px 20px 20px'},
+  onClick: function() {
+    var dam_name = theDam.getValue()
+    var dam = places[dam_name]
+    // Start date
+    var date_start = ee.Date(start_date_box.getValue())
+    // End date
+    var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
+    // Image collection
+    var collection = getCollectionForChart(dam)
+                 .filterDate(date_start, date_end)
+                 .filter(ee.Filter.calendarRange(4, 10, 'month')); // April to October
+
+
+    ///////////// REMOVE IMAGES WITH CLOUDS OVER ROI //////////////
+    // Function to merge collections
+    function mergeCollections(roi, start, end){
+        // Import and filter s2cloudless.
+        var s2_cloud = (ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+            .filterBounds(roi)
+            .filterDate(start, end))
+        // Join the filtered s2cloudless collection to the SR collection by the 'system:index' property.
+        return ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
+            'primary': collection,
+            'secondary': s2_cloud,
+            'condition': ee.Filter.equals({
+                'leftField': 'system:index',
+                'rightField': 'system:index'})
+        }))
+    }
+    // Merge collections
+    var mergedCollections = mergeCollections(dam, date_start, date_end)
+    
+    // Function to calculate cloud probability over dam only
+    function filterCollection(image){
+      var cloud = image.get('s2cloudless')
+      var clip = ee.Image(cloud).clip(dam)
+      var cloudProb = clip.select(['probability'])
+                                .reduceRegion(ee.Reducer.mean(), dam, 10)
+                                .get('probability')
+      return image.set('mean_cloud_prob', cloudProb)
+    }
+    
+    // Filter collection according to cloud probability
+    var collection = mergedCollections.map(filterCollection)
+                             .filterMetadata('mean_cloud_prob', 'less_than', 10)
+
+
+    function classifyWaterHyacinthNDVI(image){
+      var mask = image.clip(dam).normalizedDifference(['B3', 'B8']).lt(-0.5)
+      return image.mask(mask)
+          .normalizedDifference(['B8', 'B4']) // this is my own index
+          .copyProperties(image, ['system:time_start'])
+    }
+
+    var NDVIMappedWaterHyacinth = collection.map(classifyWaterHyacinthNDVI);
+    
+    chartPanel.clear()
+    var plotChartNDVIWaterHyacinth = ui.Chart.image.seriesByRegion(NDVIMappedWaterHyacinth, dam, ee.Reducer.mean(), 'nd', 10)
+                .setSeriesNames(['NDVI'])
+                .setChartType('LineChart').setOptions({
+                  title: dam_name + ' NDVI Time Series',
+                  hAxis: {title: 'Date'},
+                  vAxis: {title: 'NDVI'},
+                  colours: ['orange']
+});
+
+var charty = chartPanel.add(plotChartNDVIWaterHyacinth)
+controlPanel.add(charty)
+  }
+});
+
+
+
+var getChartButton3 = ui.Button({
+  label: 'Get Radar Time Series',
+  style: {margin: '10px 0px 20px 20px'},
+  onClick: function() {
+    var dam_name = theDam.getValue()
+    var dam = places[dam_name]
+    // Start date
+    var date_start = ee.Date(start_date_box.getValue())
+    // End date
+    var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
+    // Image collection
+    var collection = getCollectionForChart2(dam)
+                     .filterDate(date_start, date_end)
+
+
+    var image = collection.first().clip(dam)
+    // var pixelNumber = (image.reduceRegion(ee.Reducer.count(), dam, 10).get('VV'))
+    var pixelNumber = (image.reduceRegion({
+  reducer: ee.Reducer.count(), 
+  geometry: dam, 
+  scale: 10, 
+  maxPixels: 1e13  // Increased maxPixels limit
+}).get('VV'))
+    var area_ha = (ee.Number(pixelNumber)).divide(100)
+
+    function classifyWaterHyacinth(image){
+      return image.clip(dam)
+              .select(['VV'])
+              .gt(-14)
+              // .subtract(0.02)
+              .multiply(100)
+              .reduce(ee.Reducer.mean())
+
+          .copyProperties(image, ['system:time_start'])
+    }
+    var coverMappedWaterHyacinth = collection.map(classifyWaterHyacinth);
+    
+    chartPanel.clear()
+    var plotChartWaterHyacinth2 = ui.Chart.image.series(coverMappedWaterHyacinth, dam)
+                .setSeriesNames(['Macrophyte'])
+                .setChartType('LineChart').setOptions({
+                  title: dam_name + ' Cover Time Series',
+                  hAxis: {title: 'Date'},
+                  vAxis: {title: 'Cover (%)'},
+                  colors: ['green'],
+                  backgroundColor: '#F8F8FF'
+});
+
+
+var charty = chartPanel.add(plotChartWaterHyacinth2)
+controlPanel.add(charty)
+  }
+});
+
+// var clearDataButton = ui.Button({
+//   style: {margin: '10px 10px 10px 60px', fontSize: '16px'},
+//   label: 'Clear Layers',
+//   onClick: function() {
+//     mapPanel.clear().setOptions('TERRAIN')
+//   }
+// });
+
+///////////////////////////////////////////////////////////////////////////////////////////////
+//////////// SECTION 4 /////////////
+
+var controlPanel = ui.Panel({
+    layout: ui.Panel.Layout.flow(), 
+    style: {
+      stretch: 'horizontal',
+      height: '100%',
+      width: '350px',
+      backgroundColor: colours.gray
+    }
+});
+
+// -92.62962846154308,31.30761218262102
+var mapPanel = ui.Map({
+    center: {'lat': 31.3076, 'lon': -92.6296, 'zoom': 7}
+  }).setOptions('TERRAIN')
+ui.root.clear();
+ui.root.add(ui.SplitPanel(controlPanel, mapPanel));
+
+var chartContainer = ui.Panel();
+
+//////// TITLE /////////
+controlPanel.add(ui.Label({
+  value: 'View and monitor aquatic weeds in the Barataria-Terrebonne National Estuary Program (BTNEP) Region',
+  style: {fontWeight: 'bold', fontSize: '15px', margin: '10px 5px', color: '000050'}
+}));
+
+var initialText = ui.Label('This application allows for the monitoring aquatic vegetation across several waterbodies in the BTNEP region using Sentinel-1 and Sentinel-2 imagery');
+
+// Additional text panel (initially hidden)
+var additionalText = ui.Panel([
+
+ui.Label('Satellite images are from the Sentinel-2 (optical) and Sentinel-1 (radar) satellite constellations, with revisit times of 2-5 and 12 days, respectively. Images are usually available within 24 hours after observation. Variability of readings are typically a result of wind action and may not represent the true extent on any given date. Additional sites may be added on request.'),
+ui.Label('For more info, contact Victoria Ayala VMoreno@agcenter.lsu.edu')
+], ui.Panel.Layout.flow('vertical'));
+additionalText.style().set('shown', false);
+
+// Read More button
+var readMoreButton = ui.Button('Read More', function() {
+additionalText.style().set('shown', true);
+readMoreButton.style().set('shown', false);
+readLessButton.style().set('shown', true);
+});
+
+// Read Less button (initially hidden)
+var readLessButton = ui.Button('Read Less', function() {
+additionalText.style().set('shown', false);
+readMoreButton.style().set('shown', true);
+readLessButton.style().set('shown', false);
+});
+readLessButton.style().set('shown', false);
+
+// Add the initial text, buttons, and additional text panel to the control panel
+controlPanel.add(initialText);
+controlPanel.add(readMoreButton);
+controlPanel.add(readLessButton);
+controlPanel.add(additionalText);
+
+controlPanel.add(ui.Panel([
+      ui.Label({
+        value: 'Single Image Inspection',
+        style: {fontWeight: 'bold', fontSize: '18px', margin: '10px 5px 5px 5px', color: '000050'}
+      })
+    ]))
+
+
+//////////////////// Dam selector Panel ///////////////////
+var damSelector = ui.Panel({layout: ui.Panel.Layout.flow('horizontal')})
+    .add(ui.Label(''))  
+    .add(ui.Label({value: 'Select site:',
+      style: {fontSize: '16px', margin: '10px 35px 5px 5px'}}))
+    .add(theDam);
+controlPanel.add(damSelector)
+
+
+///////////////// Image selector panels ////////////////
+// Sentinel-1
+var imageSelectPanel2 = ui.Panel({layout: ui.Panel.Layout.flow('vertical')})
+                        .add(ui.Label({value: 'Radar images:',
+                                       style: {fontSize: '16px', 
+                                       margin: '10px 12px 5px 30px'}}))
+                        .add(imageSelector2)
+
+
+// Sentinel-2
+var imageSelectPanel = ui.Panel({layout: ui.Panel.Layout.flow('vertical')})
+                        .add(ui.Label({value: 'Optical images:',
+                                       style: {fontSize: '16px', 
+                                       margin: '10px 3.5px 5px 20px'}}))
+                        .add(imageSelector)
+// controlPanel.add(imageSelectPanel)
+
+
+// controlPanel.add(imageSelectPanel2)
+
+var imageSelections = ui.Panel({layout: ui.Panel.Layout.flow('horizontal')}).add(imageSelectPanel).add(imageSelectPanel2)
+
+controlPanel.add(imageSelections)
+//////////////// Analyise panel and button /////////////
+var analysePanel = ui.Panel({
+                    layout: ui.Panel.Layout.flow('horizontal'),
+                    // style: {border: '1px solid black'}
+                  })
+controlPanel.add(analysePanel.add(analyseButton).add(analyseButton2))//.add(clearDataButton))
+
+
+var spacerPanel = ui.Panel({
+                    layout: ui.Panel.Layout.flow('horizontal'),
+                    style: {padding: '5px'}
+                  })
+controlPanel.add(spacerPanel)
+
+
+///////////// TIME SERIES ANALYSIS /////////////////
+controlPanel.add(ui.Panel([
+        ui.Label({
+        value: 'Time Series Analysis',
+        style: {fontWeight: 'bold', fontSize: '18px', margin: '10px 5px 0px 5px', color:'000050'}//, backgroundColor: colours.cbc_light}
+        })
+    ]))
+
+
+///////////////// Create Date Panels for charts ///////////////////
+var datePanel = ui.Panel({
+  layout: ui.Panel.Layout.flow('horizontal')
+});
+controlPanel.add(datePanel);
+
+// Ensure these sub-panels are initialized before calling .add()
+var start_date_panel = ui.Panel({layout: ui.Panel.Layout.flow('vertical')});
+var end_date_panel = ui.Panel({layout: ui.Panel.Layout.flow('vertical')});
+
+// Create Chart Start/End Date panels
+start_date_panel.add(start_label).add(start_date_box);
+end_date_panel.add(end_label).add(end_date_box);
+
+// Add the above to datePanel, side-by-side
+datePanel.add(start_date_panel).add(end_date_panel);
+
+///////// Add 'Get Chart' Buttons //////////
+var actionPanel = ui.Panel({
+  widgets: [getChartButton, getNDVIChartButton, getChartButton3],
+  layout: ui.Panel.Layout.flow('horizontal')
+});
+
+controlPanel.add(actionPanel);
+controlPanel.add(chartContainer);
