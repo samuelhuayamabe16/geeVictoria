@@ -111,9 +111,8 @@ var getDates = function() {
               var year = ee.String(string).slice(0,4)
               var month = (ee.String(string).slice(4,6))
               var dash = '-'
-              var day = ee.Number(ee.String(string).slice(6,8))
+              var day = ee.String(string).slice(6,8)
               return year.cat(dash).cat(month).cat(dash).cat(day)
-              // return ee.String(day).cat(dash).cat(month).cat(dash).cat(year) // to swop date around, but will need to flip it again for filtering
         }
         var computedIds2 = ee.List(computedIds).map(formatDate).reverse()
         var most_recent = computedIds2.get(0)
@@ -137,17 +136,6 @@ var theDam = ui.Select({
                   //mapPanel.add(ui.Map.Layer(places[key], {color:'blue'}, 'Dam Boundary', 0))
                   getDates();  // This will populate imageSelector
                   getDates2();
-                  var dates = getDates()
-                  var dam = places[key]
-                  var dam_name = places
-                  
-                    if (ee.Algorithms.IsEqual(dam, 'Bronkhorstspruit').getInfo()) {
-                          var dam = bronk_point
-                        } else {
-                        var dam = places[key]
-                      }
-                  
-                  return dam
               }, 
               style: box_style2});
 
@@ -169,12 +157,7 @@ var getCollectionForChart2 = getCollectionForList2
 // This function gets the list of image dates for the dam, and displays them in order of most recent
 var getDates2 = function() {
         var dam_name = theDam.getValue()
-
-        if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
-            var dam = bronk_point
-          } else {
-          var dam = places[dam_name]
-          }
+        var dam = places[dam_name]
 
         var collection_for_date = getCollectionForList2(dam)
         var range = collection_for_date.reduceColumns(ee.Reducer.minMax(), ["system:time_start"])
@@ -184,11 +167,10 @@ var getDates2 = function() {
             .reduceColumns(ee.Reducer.toList(), ['system:index'])
             .get('list');
         var formatDate = function(string){
-              var year = ee.String(string).slice(17,21)
-              var month = (ee.String(string).slice(21,23))
+              var year = ee.String(string).slice(0,4)
+              var month = ee.String(string).slice(4,6)
               var dash = '-'
-              var day = ee.Number(ee.String(string).slice(23,25))
-              // return ee.String(year+'-'+month+'-'+day)
+              var day = ee.String(string).slice(6,8)
               return year.cat(dash).cat(month).cat(dash).cat(day)
         }
         var computedIds2 = ee.List(computedIds).map(formatDate).reverse()
@@ -205,21 +187,9 @@ var imageSelector2 = ui.Select({
                 placeholder: 'Loading...',
                 //items: getDates2(),
                 onChange: function() {
-                  imageSelector2.getValue()
                   var dam_name = theDam.getValue()
                   var date = imageSelector2.getValue()
                   var dam = places[dam_name]
-
-                    if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
-                          var dam = bronk_point
-                        } else {
-                        var dam = places[dam_name]
-                      }
-
-
-                      // var dam_name = theDam.getValue()
-    var date = imageSelector2.getValue()
-    // var dam = places[dam_name]
     var image = ee.ImageCollection('COPERNICUS/S1_GRD')
               .filterDate(date, '2121-12-23')
               .filter(ee.Filter.eq('instrumentMode', 'IW'))
@@ -275,6 +245,8 @@ var imageSelector = ui.Select({
 var coverPanel = ui.Panel({
   style: {}
 })
+
+var chartContainer = ui.Panel();
 
 // var analyseButton = ui.Button({
 //   label: 'Get Cover Estimate',
@@ -337,98 +309,54 @@ var analyseButton = ui.Button({
   style: {margin: '10px 10px 10px 25.5px', fontSize:'16px'},
   onClick: function(){
     mapPanel.clear()
-    // mapPanel.add(logoPanel2).add(logoPanel)
     var dam_name = theDam.getValue()
-    var date = imageSelector2.getValue()
+    var date = imageSelector.getValue()
     var dam = places[dam_name]
-    if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
-        var dam = bronk_point
-    }
-    var image = ee.ImageCollection('COPERNICUS/S1_GRD')
+    var image = ee.ImageCollection('COPERNICUS/S2_HARMONIZED')
           .filterDate(date, '2121-12-23')
-          .filter(ee.Filter.eq('instrumentMode', 'IW'))
-          .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
-          .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
           .filterBounds(dam)
           .first()
-    
-    // Add a try-catch block to handle the case where no image is found
+
     try {
-      // Check if image exists before proceeding
-      if (image) {
-        var dam = places[dam_name]
-        mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 1))
+      var ndwi = image.normalizedDifference(['B3', 'B8'])
+      var hyacinth = ndwi.lt(-0.26).clip(dam)
 
-        var hyacinth = image.select(['VV']).gt(-14).subtract(0.02).clip(dam)
-        mapPanel.add(ui.Map.Layer(hyacinth, {palette:['blue', 'green'], opacity: 0.4}, 'Radar Estimate ' + date))
-        
-        // Updated reduceRegion with maxPixels parameter
-        var pixelNumber = image.reduceRegion({
-          reducer: ee.Reducer.count(), 
-          geometry: dam, 
-          scale: 10, 
-          maxPixels: 1e13
-        }).get('VV')
-        
-        // Check if pixelNumber exists before using it
-        if (pixelNumber !== null && pixelNumber !== undefined) {
-          var area_ha = ee.Number(pixelNumber).divide(100)
-          
-          // Get cover with maxPixels parameter
-          var coverDict = hyacinth.selfMask().reduceRegion({
-            reducer: ee.Reducer.count(), 
-            geometry: dam, 
-            scale: 10, 
-            maxPixels: 1e13
-          })
-          
-          // Check if 'VV' exists in the dictionary
-          if (coverDict.contains('VV')) {
-            var cover = coverDict.get('VV')
-            var cover2 = (cover.getInfo() / 100)
-            var percentage = ee.Number(cover2).divide(ee.Number(area_ha.multiply(100)))
-            var percentage2 = ee.Number(percentage.getInfo())
-            var percentage3 = percentage2.multiply(1000000).round().divide(100)
+      mapPanel.add(ui.Map.Layer(image, agri, 'Optical ' + date))
+      mapPanel.add(ui.Map.Layer(hyacinth, {palette:['darkblue', 'green']}, 'Optical estimate ' + date))
 
-            coverPanel.clear()
-            
-            coverPanel.add(ui.Label({
-              value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
-              style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}
-            }))
-          } else {
-            // Handle case where 'VV' key doesn't exist
-            coverPanel.clear()
-            coverPanel.add(ui.Label({
-              value: 'No VV data available for calculation',
-              style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
-            }))
-          }
-        } else {
-          // Handle case where pixelNumber is null
-          coverPanel.clear()
-          coverPanel.add(ui.Label({
-            value: 'Unable to calculate area',
-            style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
-          }))
-        }
-      } else {
-        // Handle case where no image was found
-        coverPanel.clear()
-        coverPanel.add(ui.Label({
-          value: 'No radar data available for the selected date',
-          style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
-        }))
-      }
-    } catch (error) {
-      // Handle any other errors
+      var pixelNumber = image.reduceRegion({
+        reducer: ee.Reducer.count(),
+        geometry: dam,
+        scale: 10,
+        maxPixels: 1e13
+      }).get('B4')
+      var area_ha = ee.Number(pixelNumber).divide(100)
+
+      var cover = hyacinth.selfMask().reduceRegion({
+        reducer: ee.Reducer.count(),
+        geometry: dam,
+        scale: 10,
+        maxPixels: 1e13
+      }).get('nd')
+
+      var cover2 = cover.getInfo() / 100
+      var percentage = ee.Number(cover2).divide(ee.Number(area_ha.multiply(100)))
+      var percentage2 = ee.Number(percentage.getInfo())
+      var percentage3 = percentage2.multiply(1000000).round().divide(100)
+
       coverPanel.clear()
       coverPanel.add(ui.Label({
-        value: 'Error processing radar data',
+        value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
+        style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}
+      }))
+    } catch (error) {
+      coverPanel.clear()
+      coverPanel.add(ui.Label({
+        value: 'Error processing optical data',
         style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
       }))
     }
-    
+
     mapPanel.add(coverPanel)
   }
 })
@@ -496,13 +424,9 @@ var analyseButton2 = ui.Button({
   style: {margin: '10px 10px 10px 25.5px', fontSize:'16px'},
   onClick: function(){
     mapPanel.clear()
-    // mapPanel.add(logoPanel2).add(logoPanel)
     var dam_name = theDam.getValue()
     var date = imageSelector2.getValue()
     var dam = places[dam_name]
-    if (ee.Algorithms.IsEqual(dam_name, 'Bronkhorstspruit').getInfo()) {
-        var dam = bronk_point
-    }
     var image = ee.ImageCollection('COPERNICUS/S1_GRD')
           .filterDate(date, '2121-12-23')
           .filter(ee.Filter.eq('instrumentMode', 'IW'))
@@ -510,84 +434,46 @@ var analyseButton2 = ui.Button({
           .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
           .filterBounds(dam)
           .first()
-    
-    // Add a try-catch block to handle the case where no image is found
+
     try {
-      // Check if image exists before proceeding
-      if (image) {
-        var dam = places[dam_name]
-        mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 1))
+      mapPanel.add(ui.Map.Layer(image.select(['VV']), {min: -20, max: -3}, 'Radar ' + date, 1))
 
-        var hyacinth = image.select(['VV']).gt(-14).subtract(0.02).clip(dam)
-        mapPanel.add(ui.Map.Layer(hyacinth, {palette:['blue', 'green'], opacity: 0.4}, 'Radar Estimate ' + date))
-        
-        // Updated reduceRegion with maxPixels parameter
-        var pixelNumber = image.reduceRegion({
-          reducer: ee.Reducer.count(), 
-          geometry: dam, 
-          scale: 10, 
-          maxPixels: 1e13
-        }).get('VV')
-        
-        // Check if pixelNumber exists before using it
-        if (pixelNumber !== null && pixelNumber !== undefined) {
-          var area_ha = ee.Number(pixelNumber).divide(100)
-          
-          // Get cover with maxPixels parameter
-          var coverDict = hyacinth.selfMask().reduceRegion({
-            reducer: ee.Reducer.count(), 
-            geometry: dam, 
-            scale: 10, 
-            maxPixels: 1e13
-          })
-          
-          // Check if 'VV' exists in the dictionary
-          if (coverDict.contains('VV')) {
-            var cover = coverDict.get('VV')
-            var cover2 = (cover.getInfo() / 100)
-            var percentage = ee.Number(cover2).divide(ee.Number(area_ha.multiply(100)))
-            var percentage2 = ee.Number(percentage.getInfo())
-            var percentage3 = percentage2.multiply(1000000).round().divide(100)
+      var hyacinth = image.select(['VV']).gt(-14).subtract(0.02).clip(dam)
+      mapPanel.add(ui.Map.Layer(hyacinth, {palette:['blue', 'green'], opacity: 0.4}, 'Radar Estimate ' + date))
 
-            coverPanel.clear()
-            
-            coverPanel.add(ui.Label({
-              value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
-              style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}
-            }))
-          } else {
-            // Handle case where 'VV' key doesn't exist
-            coverPanel.clear()
-            coverPanel.add(ui.Label({
-              value: 'No VV data available for calculation',
-              style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
-            }))
-          }
-        } else {
-          // Handle case where pixelNumber is null
-          coverPanel.clear()
-          coverPanel.add(ui.Label({
-            value: 'Unable to calculate area',
-            style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
-          }))
-        }
-      } else {
-        // Handle case where no image was found
-        coverPanel.clear()
-        coverPanel.add(ui.Label({
-          value: 'No radar data available for the selected date',
-          style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
-        }))
-      }
+      var pixelNumber = image.reduceRegion({
+        reducer: ee.Reducer.count(),
+        geometry: dam,
+        scale: 10,
+        maxPixels: 1e13
+      }).get('VV')
+      var area_ha = ee.Number(pixelNumber).divide(100)
+
+      var cover = hyacinth.selfMask().reduceRegion({
+        reducer: ee.Reducer.count(),
+        geometry: dam,
+        scale: 10,
+        maxPixels: 1e13
+      }).get('VV')
+
+      var cover2 = cover.getInfo() / 100
+      var percentage = ee.Number(cover2).divide(ee.Number(area_ha.multiply(100)))
+      var percentage2 = ee.Number(percentage.getInfo())
+      var percentage3 = percentage2.multiply(1000000).round().divide(100)
+
+      coverPanel.clear()
+      coverPanel.add(ui.Label({
+        value: 'Macrophyte cover: ' + percentage3.getInfo() + '% (' + cover2 + ' ha)',
+        style: {fontSize: '16px', padding: '0px', fontWeight:'bold'}
+      }))
     } catch (error) {
-      // Handle any other errors
       coverPanel.clear()
       coverPanel.add(ui.Label({
         value: 'Error processing radar data',
         style: {fontSize: '16px', padding: '0px', fontWeight:'bold', color: 'red'}
       }))
     }
-    
+
     mapPanel.add(coverPanel)
   }
 })
@@ -603,14 +489,8 @@ var end_label = ui.Label('End Date: ', {fontSize: '14px', margin: '10px 0px 5px 
 var start_date_box = ui.Textbox({value: start_date_value.getInfo(), style: {width: '120px', fontSize: '16px', margin: '0px 0px 5px 10px'}});
 var end_date_box = ui.Textbox({value: ee.String(end_date_value).getInfo(), style: {width: '120px', fontSize: '16px', margin: '0px 0px 5px 30px'}});
 
-var start_date_panel = ui.Panel({style: {backgroundColor: colours.transparent, padding: '0px 0px 0px 15px'}});
-var end_date_panel = ui.Panel({style: {backgroundColor: colours.transparent}});
-
-
 /////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////
-
-var chartPanel = ui.Panel();
 
 var getChartButton = ui.Button({
   label: 'Get Optical Time Series',
@@ -690,18 +570,17 @@ var getChartButton = ui.Button({
     }
     var coverMappedWaterHyacinth = collection.map(classifyWaterHyacinth);
     
-    chartPanel.clear()
+    chartContainer.clear()
     var plotChartWaterHyacinth = ui.Chart.image.seriesByRegion(coverMappedWaterHyacinth, dam, ee.Reducer.sum(), 'nd', 10)
                 .setSeriesNames(['Macrophyte'])
                 .setChartType('LineChart').setOptions({
                   title: dam_name + ' Cover Time Series',
                   hAxis: {title: 'Date'},
                   vAxis: {title: 'Cover (%)'},
-                  colours: ['green']
+                  colors: ['green']
 });
 
-var charty = chartPanel.add(plotChartWaterHyacinth)
-controlPanel.add(charty)
+    chartContainer.add(plotChartWaterHyacinth)
   }
 });
 
@@ -766,18 +645,17 @@ var getNDVIChartButton = ui.Button({
 
     var NDVIMappedWaterHyacinth = collection.map(classifyWaterHyacinthNDVI);
     
-    chartPanel.clear()
+    chartContainer.clear()
     var plotChartNDVIWaterHyacinth = ui.Chart.image.seriesByRegion(NDVIMappedWaterHyacinth, dam, ee.Reducer.mean(), 'nd', 10)
                 .setSeriesNames(['NDVI'])
                 .setChartType('LineChart').setOptions({
                   title: dam_name + ' NDVI Time Series',
                   hAxis: {title: 'Date'},
                   vAxis: {title: 'NDVI'},
-                  colours: ['orange']
+                  colors: ['orange']
 });
 
-var charty = chartPanel.add(plotChartNDVIWaterHyacinth)
-controlPanel.add(charty)
+    chartContainer.add(plotChartNDVIWaterHyacinth)
   }
 });
 
@@ -820,7 +698,7 @@ var getChartButton3 = ui.Button({
     }
     var coverMappedWaterHyacinth = collection.map(classifyWaterHyacinth);
     
-    chartPanel.clear()
+    chartContainer.clear()
     var plotChartWaterHyacinth2 = ui.Chart.image.series(coverMappedWaterHyacinth, dam)
                 .setSeriesNames(['Macrophyte'])
                 .setChartType('LineChart').setOptions({
@@ -831,9 +709,7 @@ var getChartButton3 = ui.Button({
                   backgroundColor: '#F8F8FF'
 });
 
-
-var charty = chartPanel.add(plotChartWaterHyacinth2)
-controlPanel.add(charty)
+    chartContainer.add(plotChartWaterHyacinth2)
   }
 });
 
@@ -864,8 +740,6 @@ var mapPanel = ui.Map({
   }).setOptions('TERRAIN')
 ui.root.clear();
 ui.root.add(ui.SplitPanel(controlPanel, mapPanel));
-
-var chartContainer = ui.Panel();
 
 //////// TITLE /////////
 controlPanel.add(ui.Label({
