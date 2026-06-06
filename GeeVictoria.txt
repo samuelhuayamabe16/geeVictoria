@@ -114,7 +114,7 @@ var getDates = function() {
               var day = ee.String(string).slice(6,8)
               return year.cat(dash).cat(month).cat(dash).cat(day)
         }
-        var computedIds2 = ee.List(computedIds).map(formatDate).reverse()
+        var computedIds2 = ee.List(computedIds).map(formatDate).distinct().reverse()
         var most_recent = computedIds2.get(0)
         var end_date = ui.Textbox({value:'01-05-2021', style:box_style});
         var dates = computedIds2.evaluate(function(ids) {
@@ -173,7 +173,7 @@ var getDates2 = function() {
               var day = ee.String(string).slice(6,8)
               return year.cat(dash).cat(month).cat(dash).cat(day)
         }
-        var computedIds2 = ee.List(computedIds).map(formatDate).reverse()
+        var computedIds2 = ee.List(computedIds).map(formatDate).distinct().reverse()
         var most_recent = computedIds2.get(0)
         var end_date = ui.Textbox({value:'01-05-2025', style:box_style});
         var dates = computedIds2.evaluate(function(ids) {
@@ -492,6 +492,53 @@ var end_date_box = ui.Textbox({value: ee.String(end_date_value).getInfo(), style
 /////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////
 
+// Merge one Sentinel-2 image per calendar day to avoid duplicate chart points
+var dailyComposite = function(collection) {
+  var withDate = collection.map(function(image) {
+    return image.set('date', ee.Date(image.get('system:time_start')).format('YYYY-MM-dd'));
+  });
+  var dates = withDate.aggregate_array('date').distinct();
+  return ee.ImageCollection.fromImages(
+    dates.map(function(date) {
+      date = ee.String(date);
+      var dailyImages = withDate.filter(ee.Filter.eq('date', date));
+      return dailyImages.median()
+          .set('system:time_start', ee.Date(date).millis());
+    })
+  );
+};
+
+// Filter S2 collection using s2cloudless cloud probability over the ROI
+var filterS2Clouds = function(collection, dam, date_start, date_end) {
+  var s2_cloud = ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+      .filterBounds(dam)
+      .filterDate(date_start, date_end);
+  var mergedCollections = ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
+    primary: collection,
+    secondary: s2_cloud,
+    condition: ee.Filter.equals({
+      leftField: 'system:index',
+      rightField: 'system:index'
+    })
+  }));
+  function addCloudProb(image) {
+    var cloud = image.get('s2cloudless');
+    var cloudProb = ee.Image(cloud).clip(dam).select(['probability'])
+        .reduceRegion({
+          reducer: ee.Reducer.mean(),
+          geometry: dam,
+          scale: 10,
+          maxPixels: 1e13
+        })
+        .get('probability');
+    return image.set('mean_cloud_prob', cloudProb);
+  }
+  return dailyComposite(
+    mergedCollections.map(addCloudProb)
+        .filterMetadata('mean_cloud_prob', 'less_than', 10)
+  );
+};
+
 var getChartButton = ui.Button({
   label: 'Get Optical Time Series',
   style: {margin: '10px 0px 20px 20px'},
@@ -502,76 +549,24 @@ var getChartButton = ui.Button({
     var date_start = ee.Date(start_date_box.getValue())
     // End date
     var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
-    // Image collection
-    var collection = getCollectionForChart(dam)
-                 .filterDate(date_start, date_end)
-                 .filter(ee.Filter.calendarRange(4, 10, 'month')); // April to October
-
-    
-    ///////////// REMOVE IMAGES WITH CLOUDS OVER ROI //////////////
-    // Function to merge collections
-    function mergeCollections(roi, start, end){
-        // Import and filter s2cloudless.
-        var s2_cloud = (ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
-            .filterBounds(roi)
-            .filterDate(start, end))
-        // Join the filtered s2cloudless collection to the SR collection by the 'system:index' property.
-        return ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
-            'primary': collection,
-            'secondary': s2_cloud,
-            'condition': ee.Filter.equals({
-                'leftField': 'system:index',
-                'rightField': 'system:index'})
-        }))
-    }
-    // Merge collections
-    var mergedCollections = mergeCollections(dam, date_start, date_end)
-    
-    // Function to calculate cloud probability over dam only
-    function filterCollection(image){
-      var cloud = image.get('s2cloudless')
-      var clip = ee.Image(cloud).clip(dam)
-      // var cloudProb = clip.select(['probability'])
-      //                           .reduceRegion(ee.Reducer.mean(), dam, 10)
-      //                           .get('probability')
-      var cloudProb = clip.select(['probability'])
-                    .reduceRegion({
-                      reducer: ee.Reducer.mean(), 
-                      geometry: dam, 
-                      scale: 10, 
-                      maxPixels: 1e13
-                    })
-                    .get('probability')
-      return image.set('mean_cloud_prob', cloudProb)
-    }
-    
-    // Filter collection according to cloud probability
-    var collection = mergedCollections.map(filterCollection)
-                             .filterMetadata('mean_cloud_prob', 'less_than', 10)
-                             .filter(ee.Filter.neq('system:index', '20221202T075301_20221202T080533_T36MYD'))
-
-    var image = collection.first().clip(dam)
-    // var pixelNumber = (image.reduceRegion(ee.Reducer.count(), dam, 10).get('B4'))
-    var pixelNumber = (image.reduceRegion({
-  reducer: ee.Reducer.count(), 
-  geometry: dam, 
-  scale: 10, 
-  maxPixels: 1e13
-}).get('B4'))
-    var area_ha = (ee.Number(pixelNumber)).divide(100)
+    var collection = filterS2Clouds(
+        getCollectionForChart(dam)
+            .filterDate(date_start, date_end)
+            .filter(ee.Filter.calendarRange(4, 10, 'month')),
+        dam, date_start, date_end);
 
     function classifyWaterHyacinth(image){
       return image.clip(dam)
-          .normalizedDifference(['B3', 'B8']) // this is my own index
+          .normalizedDifference(['B3', 'B8'])
           .lt(-0.26)
-          .selfMask()
-          .divide(area_ha)
+          .multiply(100)
+          .rename('cover')
           .copyProperties(image, ['system:time_start'])
     }
     var coverMappedWaterHyacinth = collection.map(classifyWaterHyacinth);
     
     chartContainer.clear()
-    var plotChartWaterHyacinth = ui.Chart.image.seriesByRegion(coverMappedWaterHyacinth, dam, ee.Reducer.sum(), 'nd', 10)
+    var plotChartWaterHyacinth = ui.Chart.image.seriesByRegion(coverMappedWaterHyacinth, dam, ee.Reducer.mean(), 'cover', 10)
                 .setSeriesNames(['Macrophyte'])
                 .setChartType('LineChart').setOptions({
                   title: dam_name + ' Cover Time Series',
@@ -596,45 +591,11 @@ var getNDVIChartButton = ui.Button({
     var date_start = ee.Date(start_date_box.getValue())
     // End date
     var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
-    // Image collection
-    var collection = getCollectionForChart(dam)
-                 .filterDate(date_start, date_end)
-                 .filter(ee.Filter.calendarRange(4, 10, 'month')); // April to October
-
-
-    ///////////// REMOVE IMAGES WITH CLOUDS OVER ROI //////////////
-    // Function to merge collections
-    function mergeCollections(roi, start, end){
-        // Import and filter s2cloudless.
-        var s2_cloud = (ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
-            .filterBounds(roi)
-            .filterDate(start, end))
-        // Join the filtered s2cloudless collection to the SR collection by the 'system:index' property.
-        return ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
-            'primary': collection,
-            'secondary': s2_cloud,
-            'condition': ee.Filter.equals({
-                'leftField': 'system:index',
-                'rightField': 'system:index'})
-        }))
-    }
-    // Merge collections
-    var mergedCollections = mergeCollections(dam, date_start, date_end)
-    
-    // Function to calculate cloud probability over dam only
-    function filterCollection(image){
-      var cloud = image.get('s2cloudless')
-      var clip = ee.Image(cloud).clip(dam)
-      var cloudProb = clip.select(['probability'])
-                                .reduceRegion(ee.Reducer.mean(), dam, 10)
-                                .get('probability')
-      return image.set('mean_cloud_prob', cloudProb)
-    }
-    
-    // Filter collection according to cloud probability
-    var collection = mergedCollections.map(filterCollection)
-                             .filterMetadata('mean_cloud_prob', 'less_than', 10)
-
+    var collection = filterS2Clouds(
+        getCollectionForChart(dam)
+            .filterDate(date_start, date_end)
+            .filter(ee.Filter.calendarRange(4, 10, 'month')),
+        dam, date_start, date_end);
 
     function classifyWaterHyacinthNDVI(image){
       var mask = image.clip(dam).normalizedDifference(['B3', 'B8']).lt(-0.5)
