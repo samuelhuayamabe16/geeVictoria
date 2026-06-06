@@ -9,7 +9,7 @@ var colours = {
   text: '#3e3e3e'};
 // Visualisation paramters for image
 var FC = {bands: ["B8", "B4", "B3"], min: 300, max: 2000};
-var agri = {bands: ['B11', 'B8', 'B2'], min: 400, max: 5000, }
+var agri = {bands: ['B11', 'B8', 'B2'], min: 400, max: 5000}
 
 
 var box_style = {fontSize: '14px', minWidth: '150px', margin: '5px 5px 5px 20px', color: colours.text}
@@ -498,45 +498,11 @@ var dailyComposite = function(collection) {
     return image.set('date', ee.Date(image.get('system:time_start')).format('YYYY-MM-dd'));
   });
   var dates = withDate.aggregate_array('date').distinct();
-  return ee.ImageCollection.fromImages(
-    dates.map(function(date) {
-      date = ee.String(date);
-      var dailyImages = withDate.filter(ee.Filter.eq('date', date));
-      return dailyImages.median()
-          .set('system:time_start', ee.Date(date).millis());
-    })
-  );
-};
-
-// Filter S2 collection using s2cloudless cloud probability over the ROI
-var filterS2Clouds = function(collection, dam, date_start, date_end) {
-  var s2_cloud = ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
-      .filterBounds(dam)
-      .filterDate(date_start, date_end);
-  var mergedCollections = ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
-    primary: collection,
-    secondary: s2_cloud,
-    condition: ee.Filter.equals({
-      leftField: 'system:index',
-      rightField: 'system:index'
-    })
+  return ee.ImageCollection(dates.map(function(d) {
+    var date = ee.String(d);
+    return withDate.filter(ee.Filter.eq('date', date)).median()
+        .set('system:time_start', ee.Date(date).millis());
   }));
-  function addCloudProb(image) {
-    var cloud = image.get('s2cloudless');
-    var cloudProb = ee.Image(cloud).clip(dam).select(['probability'])
-        .reduceRegion({
-          reducer: ee.Reducer.mean(),
-          geometry: dam,
-          scale: 10,
-          maxPixels: 1e13
-        })
-        .get('probability');
-    return image.set('mean_cloud_prob', cloudProb);
-  }
-  return dailyComposite(
-    mergedCollections.map(addCloudProb)
-        .filterMetadata('mean_cloud_prob', 'less_than', 10)
-  );
 };
 
 var getChartButton = ui.Button({
@@ -549,33 +515,65 @@ var getChartButton = ui.Button({
     var date_start = ee.Date(start_date_box.getValue())
     // End date
     var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
-    var collection = filterS2Clouds(
-        getCollectionForChart(dam)
-            .filterDate(date_start, date_end)
-            .filter(ee.Filter.calendarRange(4, 10, 'month')),
-        dam, date_start, date_end);
+    var collection = getCollectionForChart(dam)
+                 .filterDate(date_start, date_end)
+                 .filter(ee.Filter.calendarRange(4, 10, 'month'));
 
-    function classifyWaterHyacinth(image){
+    function mergeCollections(roi, start, end) {
+        var s2_cloud = ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+            .filterBounds(roi)
+            .filterDate(start, end);
+        return ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
+            'primary': collection,
+            'secondary': s2_cloud,
+            'condition': ee.Filter.equals({
+                'leftField': 'system:index',
+                'rightField': 'system:index'})
+        }));
+    }
+    var mergedCollections = mergeCollections(dam, date_start, date_end);
+
+    function filterCollection(image) {
+      var cloud = image.get('s2cloudless');
+      var clip = ee.Image(cloud).clip(dam);
+      var cloudProb = clip.select(['probability'])
+                    .reduceRegion({
+                      reducer: ee.Reducer.mean(),
+                      geometry: dam,
+                      scale: 10,
+                      maxPixels: 1e13
+                    })
+                    .get('probability');
+      return image.set('mean_cloud_prob', cloudProb);
+    }
+
+    collection = dailyComposite(
+        mergedCollections.map(filterCollection)
+            .filterMetadata('mean_cloud_prob', 'less_than', 10));
+
+    var classifyWaterHyacinth = function(image) {
       return image.clip(dam)
           .normalizedDifference(['B3', 'B8'])
           .lt(-0.26)
           .multiply(100)
           .rename('cover')
-          .copyProperties(image, ['system:time_start'])
-    }
+          .copyProperties(image, ['system:time_start']);
+    };
     var coverMappedWaterHyacinth = collection.map(classifyWaterHyacinth);
-    
-    chartContainer.clear()
-    var plotChartWaterHyacinth = ui.Chart.image.seriesByRegion(coverMappedWaterHyacinth, dam, ee.Reducer.mean(), 'cover', 10)
+
+    chartContainer.clear();
+    var plotChartWaterHyacinth = ui.Chart.image.seriesByRegion(
+        coverMappedWaterHyacinth, dam, ee.Reducer.mean(), 'cover', 10)
                 .setSeriesNames(['Macrophyte'])
-                .setChartType('LineChart').setOptions({
+                .setChartType('LineChart')
+                .setOptions({
                   title: dam_name + ' Cover Time Series',
                   hAxis: {title: 'Date'},
                   vAxis: {title: 'Cover (%)'},
                   colors: ['green']
-});
+                });
 
-    chartContainer.add(plotChartWaterHyacinth)
+    chartContainer.add(plotChartWaterHyacinth);
   }
 });
 
@@ -591,32 +589,64 @@ var getNDVIChartButton = ui.Button({
     var date_start = ee.Date(start_date_box.getValue())
     // End date
     var date_end = ee.Date(end_date_box.getValue()).advance(1, 'day')
-    var collection = filterS2Clouds(
-        getCollectionForChart(dam)
-            .filterDate(date_start, date_end)
-            .filter(ee.Filter.calendarRange(4, 10, 'month')),
-        dam, date_start, date_end);
+    var collection = getCollectionForChart(dam)
+                 .filterDate(date_start, date_end)
+                 .filter(ee.Filter.calendarRange(4, 10, 'month'));
 
-    function classifyWaterHyacinthNDVI(image){
-      var mask = image.clip(dam).normalizedDifference(['B3', 'B8']).lt(-0.5)
-      return image.mask(mask)
-          .normalizedDifference(['B8', 'B4']) // this is my own index
-          .copyProperties(image, ['system:time_start'])
+    function mergeCollections(roi, start, end) {
+        var s2_cloud = ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+            .filterBounds(roi)
+            .filterDate(start, end);
+        return ee.ImageCollection(ee.Join.saveFirst('s2cloudless').apply({
+            'primary': collection,
+            'secondary': s2_cloud,
+            'condition': ee.Filter.equals({
+                'leftField': 'system:index',
+                'rightField': 'system:index'})
+        }));
+    }
+    var mergedCollections = mergeCollections(dam, date_start, date_end);
+
+    function filterCollection(image) {
+      var cloud = image.get('s2cloudless');
+      var clip = ee.Image(cloud).clip(dam);
+      var cloudProb = clip.select(['probability'])
+                    .reduceRegion({
+                      reducer: ee.Reducer.mean(),
+                      geometry: dam,
+                      scale: 10,
+                      maxPixels: 1e13
+                    })
+                    .get('probability');
+      return image.set('mean_cloud_prob', cloudProb);
     }
 
+    collection = dailyComposite(
+        mergedCollections.map(filterCollection)
+            .filterMetadata('mean_cloud_prob', 'less_than', 10));
+
+    var classifyWaterHyacinthNDVI = function(image) {
+      var mask = image.clip(dam).normalizedDifference(['B3', 'B8']).lt(-0.5);
+      return image.mask(mask)
+          .normalizedDifference(['B8', 'B4'])
+          .copyProperties(image, ['system:time_start']);
+    };
+
     var NDVIMappedWaterHyacinth = collection.map(classifyWaterHyacinthNDVI);
-    
-    chartContainer.clear()
-    var plotChartNDVIWaterHyacinth = ui.Chart.image.seriesByRegion(NDVIMappedWaterHyacinth, dam, ee.Reducer.mean(), 'nd', 10)
+
+    chartContainer.clear();
+    var plotChartNDVIWaterHyacinth = ui.Chart.image.seriesByRegion(
+        NDVIMappedWaterHyacinth, dam, ee.Reducer.mean(), 'nd', 10)
                 .setSeriesNames(['NDVI'])
-                .setChartType('LineChart').setOptions({
+                .setChartType('LineChart')
+                .setOptions({
                   title: dam_name + ' NDVI Time Series',
                   hAxis: {title: 'Date'},
                   vAxis: {title: 'NDVI'},
                   colors: ['orange']
-});
+                });
 
-    chartContainer.add(plotChartNDVIWaterHyacinth)
+    chartContainer.add(plotChartNDVIWaterHyacinth);
   }
 });
 
@@ -798,7 +828,7 @@ controlPanel.add(spacerPanel)
 controlPanel.add(ui.Panel([
         ui.Label({
         value: 'Time Series Analysis',
-        style: {fontWeight: 'bold', fontSize: '18px', margin: '10px 5px 0px 5px', color:'000050'}//, backgroundColor: colours.cbc_light}
+        style: {fontWeight: 'bold', fontSize: '18px', margin: '10px 5px 0px 5px', color: '000050'}
         })
     ]))
 
